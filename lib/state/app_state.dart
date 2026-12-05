@@ -18,7 +18,7 @@ class AppState extends ChangeNotifier {
   String activeTitle = 'Phim mới cập nhật';
   String? activeSlug;
   int currentPage = 1;
-  int totalPages = 152;
+  int totalPages = 1;
   List<Map<String, String>> categories = const [];
   List<Map<String, String>> countries = const [];
   String sortField = 'modified.time';
@@ -28,17 +28,20 @@ class AppState extends ChangeNotifier {
   bool hasActiveFilters = false;
   int? year;
   final List<Movie> favorites = [];
+  int _requestId = 0;
+  bool _disposed = false;
 
   Future<void> switchSource(MovieApiSource value) async {
     repository.setSource(value);
-    await loadFavorites();
-    await loadLatest();
+    categories = countries = const [];
+    await Future.wait([loadLatest(), loadFavorites()]);
   }
 
   String get _favoritesKey => 'favorite_movies_${repository.source.name}';
 
   Future<void> loadFavorites() async {
     final prefs = await SharedPreferences.getInstance();
+    if (_disposed) return;
     final raw =
         prefs.getStringList(_favoritesKey) ??
         (repository.source == MovieApiSource.kkphim
@@ -87,25 +90,27 @@ class AppState extends ChangeNotifier {
   bool isFavorite(String slug) => favorites.any((item) => item.slug == slug);
 
   Future<void> selectFavorites() async {
-    await loadFavorites();
+    final requestId = ++_requestId;
     activeTitle = 'Phim yêu thích';
     activeSlug = null;
+    loading = false;
+    error = null;
+    await loadFavorites();
+    if (requestId != _requestId) return;
     movies = List.unmodifiable(favorites);
     notifyListeners();
   }
 
   Future<void> loadLatest() async {
+    activeTitle = 'Phim mới cập nhật';
+    activeSlug = null;
+    currentPage = 1;
+    hasActiveFilters = false;
+    final requestId = ++_requestId;
     loading = true;
     error = null;
     notifyListeners();
-    try {
-      final options = await Future.wait([
-        repository.categories(),
-        repository.countries(),
-      ]);
-      categories = options[0];
-      countries = options[1];
-    } catch (_) {}
+    final options = _loadOptions(source);
     try {
       final results = await Future.wait([
         repository.latest(),
@@ -117,28 +122,48 @@ class AppState extends ChangeNotifier {
         repository.category('phim-thuyet-minh'),
         repository.category('phim-long-tieng'),
       ]);
-      movies = results.first;
-      activeTitle = 'Phim mới cập nhật';
+      if (requestId != _requestId) return;
+      movies = results.first.movies;
+      totalPages = results.first.totalPages;
       sections = {
-        'Phim mới cập nhật': results[0],
-        'Phim lẻ': results[1],
-        'Phim bộ': results[2],
-        'TV Shows': results[3],
-        'Hoạt hình': results[4],
-        'Việt sub': results[5],
-        'Thuyết minh': results[6],
-        'Lồng tiếng': results[7],
+        'Phim mới cập nhật': results[0].movies,
+        'Phim lẻ': results[1].movies,
+        'Phim bộ': results[2].movies,
+        'TV Shows': results[3].movies,
+        'Hoạt hình': results[4].movies,
+        'Việt sub': results[5].movies,
+        'Thuyết minh': results[6].movies,
+        'Lồng tiếng': results[7].movies,
       };
-    } catch (exception) {
-      error = exception.toString();
+    } catch (_) {
+      if (requestId == _requestId) {
+        error = 'Không thể tải danh sách phim. Vui lòng thử lại.';
+      }
     } finally {
-      loading = false;
-      notifyListeners();
+      if (requestId == _requestId) {
+        loading = false;
+        notifyListeners();
+      }
     }
+    await options;
+  }
+
+  Future<void> _loadOptions(MovieApiSource requestedSource) async {
+    try {
+      final options = await Future.wait([
+        repository.categories(),
+        repository.countries(),
+      ]);
+      if (source != requestedSource || _disposed) return;
+      categories = options[0];
+      countries = options[1];
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> applyFilters({
     required String type,
+    required String title,
     String? newLanguage,
     String? newCategory,
     String? newCountry,
@@ -146,7 +171,6 @@ class AppState extends ChangeNotifier {
     String newSortField = 'modified.time',
     String newSortType = 'desc',
   }) async {
-    // A new filter is a new result set, so always start from its first page.
     currentPage = 1;
     language = newLanguage;
     category = newCategory;
@@ -156,33 +180,14 @@ class AppState extends ChangeNotifier {
         newLanguage != null ||
         newCategory != null ||
         newCountry != null ||
-        newYear != null;
+        newYear != null ||
+        newSortField != 'modified.time' ||
+        newSortType != 'desc';
     sortField = newSortField;
     sortType = newSortType;
+    activeTitle = title;
     activeSlug = type;
-    await _load(
-      () =>
-          type == 'phim-moi-cap-nhat-v3' &&
-              repository.source == MovieApiSource.kkphim &&
-              newLanguage == null &&
-              newCategory == null &&
-              newCountry == null &&
-              newYear == null
-          ? repository.latest()
-          : repository.filtered(
-              type:
-                  repository.source == MovieApiSource.vsmov &&
-                      type == 'phim-moi-cap-nhat-v3'
-                  ? 'phim-moi-cap-nhat'
-                  : type,
-              language: language,
-              category: category,
-              country: country,
-              year: year,
-              sortField: sortField,
-              sortType: sortType,
-            ),
-    );
+    await _load(() => _categoryPage(type, 1));
   }
 
   Future<void> search(String keyword, {int page = 1}) {
@@ -190,51 +195,72 @@ class AppState extends ChangeNotifier {
     activeTitle = 'Kết quả tìm kiếm: $keyword';
     activeSlug = 'search';
     currentPage = page;
-    return _load(() => repository.search(keyword, page: page));
+    return _load(
+      () => repository.search(keyword, page: page),
+      failureMessage: 'Không thể tìm kiếm phim. Vui lòng thử lại.',
+    );
   }
 
   Future<void> loadCategory(String title, String slug) async {
     activeTitle = title;
     activeSlug = slug;
     currentPage = 1;
+    hasActiveFilters = false;
     await _load(() => repository.category(slug));
   }
 
   Future<void> goToPage(int page) async {
-    if (page < 1 || page > totalPages) return;
-    currentPage = page;
-    if (activeSlug == 'search') {
+    final slug = activeSlug;
+    if (slug == null || page < 1 || page > totalPages) return;
+    if (slug == 'search') {
       await search(searchKeyword, page: page);
-    } else if (hasActiveFilters && activeSlug != null) {
-      await _load(
-        () => repository.filtered(
-          type: activeSlug!,
-          language: language,
-          category: category,
-          country: country,
-          year: year,
-          sortField: sortField,
-          sortType: sortType,
-          page: page,
-        ),
-      );
-    } else if (activeSlug != null) {
-      await _load(() => repository.category(activeSlug!, page: page));
+    } else {
+      currentPage = page;
+      await _load(() => _categoryPage(slug, page));
     }
   }
 
-  Future<void> _load(Future<List<Movie>> Function() request) async {
+  Future<MoviePage> _categoryPage(String slug, int page) {
+    if (!hasActiveFilters) return repository.category(slug, page: page);
+    return repository.filtered(
+      type: slug,
+      language: language,
+      category: category,
+      country: country,
+      year: year,
+      sortField: sortField,
+      sortType: sortType,
+      page: page,
+    );
+  }
+
+  Future<void> _load(
+    Future<MoviePage> Function() request, {
+    String failureMessage = 'Không thể tải danh sách phim. Vui lòng thử lại.',
+  }) async {
+    final requestId = ++_requestId;
     loading = true;
     error = null;
     notifyListeners();
     try {
-      movies = await request();
-      totalPages = repository.lastTotalPages;
-    } catch (exception) {
-      error = exception.toString();
+      final result = await request();
+      if (requestId != _requestId) return;
+      movies = result.movies;
+      totalPages = result.totalPages;
+    } catch (_) {
+      if (requestId == _requestId) error = failureMessage;
     } finally {
-      loading = false;
-      notifyListeners();
+      if (requestId == _requestId) {
+        loading = false;
+        notifyListeners();
+      }
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _requestId++;
+    super.dispose();
   }
 }

@@ -6,50 +6,34 @@ import '../models/movie.dart';
 
 enum MovieApiSource { kkphim, vsmov }
 
+typedef MoviePage = ({List<Movie> movies, int totalPages});
+
 class MovieRepository {
   MovieRepository({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
   MovieApiSource source = MovieApiSource.kkphim;
-  int lastTotalPages = 152;
   String get _baseUrl => switch (source) {
     MovieApiSource.kkphim => 'https://phimapi.com',
     MovieApiSource.vsmov => 'https://vsmov.com/api',
   };
 
   void setSource(MovieApiSource value) => source = value;
-  Future<List<Movie>> latest() async {
-    lastTotalPages = 1;
+  Future<MoviePage> latest({int page = 1}) {
     final path = switch (source) {
       MovieApiSource.kkphim => 'danh-sach/phim-moi-cap-nhat-v3',
       MovieApiSource.vsmov => 'danh-sach/phim-moi-cap-nhat',
     };
-    final response = await _client.get(
+    return _fetch(
       Uri.parse('$_baseUrl/$path')
-          .replace(queryParameters: {'page': '1', 'limit': '24'}),
-      headers: const {'accept': 'application/json'},
+          .replace(queryParameters: {'page': '$page', 'limit': '24'}),
     );
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('Không thể tải phim mới');
-    }
-    final root = jsonDecode(response.body) as Map<String, dynamic>;
-    _updatePagination(root);
-    final items = root['items'];
-    return items is List
-        ? items
-              .whereType<Map>()
-              .map(
-                (item) => Movie.fromJson(
-                  _normalizeVsmovItem(Map<String, dynamic>.from(item)),
-                ),
-              )
-              .toList()
-        : const [];
   }
 
-  Future<List<Movie>> category(String slug, {int page = 1}) {
+  Future<MoviePage> category(String slug, {int page = 1}) {
+    if (slug == 'phim-moi-cap-nhat-v3') return latest(page: page);
     if (source == MovieApiSource.vsmov &&
         !{'phim-le', 'phim-bo'}.contains(slug)) {
-      return Future.value(const []);
+      return Future.value((movies: const <Movie>[], totalPages: 1));
     }
     return _fetch(
       Uri.parse(
@@ -60,25 +44,20 @@ class MovieRepository {
     );
   }
 
-  Future<List<Movie>> search(String keyword, {int page = 1}) async {
-    try {
-      return await _fetch(
-        Uri.parse(
-          source == MovieApiSource.kkphim
-              ? '$_baseUrl/v1/api/tim-kiem'
-              : '$_baseUrl/tim-kiem',
-        ).replace(
-          queryParameters: {
-            'keyword': keyword,
-            if (source == MovieApiSource.vsmov) 'limit': '20',
-            'page': '$page',
-          },
-        ),
-      );
-    } on Exception catch (error) {
-      if ('$error'.contains('429')) return const [];
-      rethrow;
-    }
+  Future<MoviePage> search(String keyword, {int page = 1}) {
+    return _fetch(
+      Uri.parse(
+        source == MovieApiSource.kkphim
+            ? '$_baseUrl/v1/api/tim-kiem'
+            : '$_baseUrl/tim-kiem',
+      ).replace(
+        queryParameters: {
+          'keyword': keyword,
+          'limit': source == MovieApiSource.kkphim ? '24' : '20',
+          'page': '$page',
+        },
+      ),
+    );
   }
 
   Future<List<Map<String, String>>> options(String path) async {
@@ -87,11 +66,10 @@ class MovieRepository {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('Không thể tải bộ lọc');
     }
-    final root = jsonDecode(response.body);
+    final root = jsonDecode(utf8.decode(response.bodyBytes));
     final items = root is Map
-        ? root['data'] is Map
-              ? root['data']['items']
-              : root['items']
+        ? root['items'] ??
+              (root['data'] is Map ? root['data']['items'] : root['data'])
         : root;
     return items is List
         ? items
@@ -109,7 +87,7 @@ class MovieRepository {
   Future<List<Map<String, String>>> categories() => options('the-loai');
   Future<List<Map<String, String>>> countries() => options('quoc-gia');
 
-  Future<List<Movie>> filtered({
+  Future<MoviePage> filtered({
     required String type,
     String? language,
     String? category,
@@ -171,14 +149,6 @@ class MovieRepository {
       throw Exception('Không thể tải chi tiết phim');
     }
     final root = jsonDecode(response.body) as Map<String, dynamic>;
-    final pagination = root['pagination'];
-    if (pagination is Map) {
-      lastTotalPages =
-          int.tryParse(
-            '${pagination['totalPages'] ?? pagination['total_page'] ?? 152}',
-          ) ??
-          152;
-    }
     final item = Map<String, dynamic>.from(root['movie'] as Map);
     final base = Movie.fromJson(item);
     final movieEpisodes = item['episodes'];
@@ -227,8 +197,8 @@ class MovieRepository {
     );
   }
 
-  Future<List<Movie>> _fetch(Uri uri) async {
-    lastTotalPages = 1;
+  Future<MoviePage> _fetch(Uri uri) async {
+    final isVsmov = source == MovieApiSource.vsmov;
     final response = await _client.get(
       uri,
       headers: const {'accept': 'application/json'},
@@ -236,25 +206,24 @@ class MovieRepository {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('API request failed: ${response.statusCode}');
     }
-    final root = jsonDecode(response.body) as Map<String, dynamic>;
-    _updatePagination(root);
+    final root = jsonDecode(utf8.decode(response.bodyBytes));
+    if (root is! Map<String, dynamic>) {
+      throw const FormatException('Phản hồi danh sách phim không hợp lệ');
+    }
     final data = root['data'];
     final items =
         root['items'] ?? (data is Map<String, dynamic> ? data['items'] : data);
-    return items is List
-        ? items
-              .whereType<Map>()
-              .map(
-                (item) => Movie.fromJson(
-                  _normalizeVsmovItem(Map<String, dynamic>.from(item)),
-                ),
-              )
-              .toList()
-        : const [];
+    if (items is! List) {
+      throw const FormatException('Phản hồi thiếu danh sách phim');
+    }
+    final movies = items.whereType<Map>().map((item) {
+      final json = Map<String, dynamic>.from(item);
+      return Movie.fromJson(isVsmov ? _normalizeVsmovItem(json) : json);
+    }).toList();
+    return (movies: movies, totalPages: _totalPages(root));
   }
 
   Map<String, dynamic> _normalizeVsmovItem(Map<String, dynamic> item) {
-    if (source != MovieApiSource.vsmov) return item;
     return {
       ...item,
       'poster_url': item['poster_url'] ?? item['poster'] ?? item['image'],
@@ -264,7 +233,7 @@ class MovieRepository {
     };
   }
 
-  void _updatePagination(Map<String, dynamic> root) {
+  int _totalPages(Map<String, dynamic> root) {
     final data = root['data'];
     final raw =
         root['pagination'] ??
@@ -274,7 +243,7 @@ class MovieRepository {
                       ? (data['params'] as Map)['pagination']
                       : null)
             : null);
-    if (raw is! Map) return;
+    if (raw is! Map) return 1;
     final value =
         raw['totalPages'] ??
         raw['total_pages'] ??
@@ -282,6 +251,6 @@ class MovieRepository {
         raw['lastPage'] ??
         raw['last_page'];
     final parsed = int.tryParse('$value');
-    if (parsed != null && parsed > 0) lastTotalPages = parsed;
+    return parsed != null && parsed > 0 ? parsed : 1;
   }
 }

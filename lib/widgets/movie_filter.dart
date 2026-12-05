@@ -5,8 +5,14 @@ import 'package:provider/provider.dart';
 import '../state/app_state.dart';
 
 class MovieFilter extends StatefulWidget {
-  const MovieFilter({required this.type, this.onApplied, super.key});
+  const MovieFilter({
+    required this.type,
+    required this.title,
+    this.onApplied,
+    super.key,
+  });
   final String type;
+  final String title;
   final VoidCallback? onApplied;
   @override
   State<MovieFilter> createState() => _MovieFilterState();
@@ -136,6 +142,7 @@ class _MovieFilterState extends State<MovieFilter> {
     final parts = sort.split('-');
     context.read<AppState>().applyFilters(
       type: widget.type,
+      title: widget.title,
       newLanguage: language == 'all' ? null : language,
       newCategory: category == 'all' ? null : category,
       newCountry: country == 'all' ? null : country,

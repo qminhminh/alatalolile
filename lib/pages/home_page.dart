@@ -28,7 +28,17 @@ class _HomePageState extends State<HomePage> {
   Movie? detail;
   List<Movie> suggestions = const [];
   int selected = 0;
-  bool showFilter = false;
+  static const sections = <(String, String)>[
+    ('Trang chủ', ''),
+    ('Phim mới', 'phim-moi-cap-nhat-v3'),
+    ('Phim lẻ', 'phim-le'),
+    ('Phim bộ', 'phim-bo'),
+    ('TV Shows', 'tv-shows'),
+    ('Hoạt hình', 'hoat-hinh'),
+    ('Việt sub', 'phim-vietsub'),
+    ('Thuyết minh', 'phim-thuyet-minh'),
+    ('Lồng tiếng', 'phim-long-tieng'),
+  ];
   @override
   void dispose() {
     search.dispose();
@@ -36,33 +46,37 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  void submit() {
+  void _clearSuggestions() {
     searchGeneration++;
     searchDebounce?.cancel();
+    suggestions = const [];
+  }
+
+  void submit() {
     final value = search.text.trim();
-    setState(() => selected = value.isEmpty ? 0 : 1);
+    setState(() {
+      _clearSuggestions();
+      selected = value.isEmpty ? 0 : -1;
+    });
     final state = context.read<AppState>();
-    setState(() => suggestions = const []);
     value.isEmpty ? state.loadLatest() : state.search(value);
   }
 
-  Future<void> updateSuggestions(String value) async {
-    final generation = ++searchGeneration;
-    searchDebounce?.cancel();
-    if (value.trim().length < 2) {
-      setState(() => suggestions = const []);
-      return;
-    }
+  void updateSuggestions(String value) {
+    setState(_clearSuggestions);
+    final generation = searchGeneration;
+    final keyword = value.trim();
+    if (keyword.length < 2) return;
     searchDebounce = Timer(const Duration(milliseconds: 450), () async {
-      final results = await context.read<AppState>().repository.search(
-        value.trim(),
-      );
-      if (!mounted ||
-          generation != searchGeneration ||
-          search.text.trim() != value.trim()) {
-        return;
+      try {
+        final result = await context.read<AppState>().repository.search(
+          keyword,
+        );
+        if (!mounted || generation != searchGeneration) return;
+        setState(() => suggestions = result.movies.take(6).toList());
+      } on Exception {
+        // Suggestions are optional. Submitting the query shows any search error.
       }
-      setState(() => suggestions = results.take(6).toList());
     });
   }
 
@@ -76,9 +90,10 @@ class _HomePageState extends State<HomePage> {
           source: context.watch<AppState>().source,
           onSourceSelected: (source) {
             setState(() {
+              _clearSuggestions();
+              search.clear();
               detail = null;
               selected = 0;
-              showFilter = false;
             });
             context.read<AppState>().switchSource(source);
           },
@@ -93,10 +108,8 @@ class _HomePageState extends State<HomePage> {
                   onSubmit: submit,
                   onChanged: updateSuggestions,
                   onFilter: () {
-                    setState(() {
-                      if (selected == 0) selected = 1;
-                      showFilter = true;
-                    });
+                    final index = selected <= 0 ? 1 : selected;
+                    final (title, type) = sections[index];
                     showDialog<void>(
                       context: context,
                       builder: (context) => Dialog(
@@ -104,8 +117,16 @@ class _HomePageState extends State<HomePage> {
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 980),
                           child: MovieFilter(
-                            type: _typeForIndex(selected),
-                            onApplied: () => Navigator.of(context).pop(),
+                            type: type,
+                            title: title,
+                            onApplied: () {
+                              setState(() {
+                                _clearSuggestions();
+                                search.clear();
+                                selected = index;
+                              });
+                              Navigator.of(context).pop();
+                            },
                           ),
                         ),
                       ),
@@ -116,8 +137,8 @@ class _HomePageState extends State<HomePage> {
                   _Suggestions(
                     movies: suggestions,
                     onTap: (movie) => setState(() {
+                      _clearSuggestions();
                       detail = movie;
-                      suggestions = const [];
                     }),
                   ),
               ],
@@ -129,7 +150,10 @@ class _HomePageState extends State<HomePage> {
                             child: _Results(
                               showAll: selected == 0,
                               favoritesOnly: selected == 10,
-                              onTap: (movie) => setState(() => detail = movie),
+                              onTap: (movie) => setState(() {
+                                _clearSuggestions();
+                                detail = movie;
+                              }),
                             ),
                           ),
                         ],
@@ -150,49 +174,21 @@ class _HomePageState extends State<HomePage> {
   void _selectSection(int index) {
     final state = context.read<AppState>();
     setState(() {
+      _clearSuggestions();
+      search.clear();
       selected = index;
       detail = null;
-      showFilter = index >= 1 && index != 10;
     });
     if (index == 10) {
       state.selectFavorites();
       return;
     }
-    if (index > 10) return;
-    const sections = <(String, String)>[
-      ('Trang chủ', ''),
-      ('Phim mới', 'phim-moi-cap-nhat-v3'),
-      ('Phim lẻ', 'phim-le'),
-      ('Phim bộ', 'phim-bo'),
-      ('TV Shows', 'tv-shows'),
-      ('Hoạt hình', 'hoat-hinh'),
-      ('Việt sub', 'phim-vietsub'),
-      ('Thuyết minh', 'phim-thuyet-minh'),
-      ('Lồng tiếng', 'phim-long-tieng'),
-    ];
     final (title, slug) = sections[index];
     if (slug.isEmpty) {
       state.loadLatest();
-    } else if (slug == 'phim-moi-cap-nhat-v3') {
-      state.applyFilters(type: slug);
     } else {
       state.loadCategory(title, slug);
     }
-  }
-
-  String _typeForIndex(int index) {
-    const types = [
-      '',
-      'phim-moi-cap-nhat-v3',
-      'phim-le',
-      'phim-bo',
-      'tv-shows',
-      'hoat-hinh',
-      'phim-vietsub',
-      'phim-thuyet-minh',
-      'phim-long-tieng',
-    ];
-    return types[index];
   }
 }
 
@@ -221,8 +217,10 @@ class _TopBar extends StatelessWidget {
             decoration: InputDecoration(
               hintText: 'Tìm kiếm phim...',
               hintStyle: const TextStyle(color: Colors.white60),
-              prefixIcon: const Icon(
-                CupertinoIcons.search,
+              prefixIcon: IconButton(
+                tooltip: 'Tìm kiếm',
+                onPressed: onSubmit,
+                icon: const Icon(CupertinoIcons.search),
                 color: Colors.white70,
               ),
               suffixIcon: controller.text.isEmpty
@@ -296,7 +294,12 @@ class _Suggestions extends StatelessWidget {
                     borderRadius: BorderRadius.circular(6),
                     child: movie.poster.isEmpty
                         ? Image.asset('assets/images/logo.png')
-                        : Image.network(movie.poster, fit: BoxFit.cover),
+                        : Image.network(
+                            movie.poster,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                Image.asset('assets/images/logo.png'),
+                          ),
                   ),
                 ),
                 title: Text(
@@ -409,7 +412,7 @@ class _Results extends StatelessWidget {
             ),
           ),
         ),
-        if (!showAll && state.activeSlug != null)
+        if (state.activeSlug != null && state.totalPages > 1)
           SliverToBoxAdapter(
             child: _Pagination(
               currentPage: state.currentPage,
@@ -759,10 +762,10 @@ class _Details extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
-          FutureBuilder<List<Movie>>(
+          FutureBuilder<MoviePage>(
             future: repository.latest(),
             builder: (context, similarSnapshot) {
-              final similar = similarSnapshot.data ?? const <Movie>[];
+              final similar = similarSnapshot.data?.movies ?? const <Movie>[];
               if (similar.isEmpty) return const SizedBox.shrink();
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
